@@ -4,6 +4,12 @@ on:
   push:
     branches: [main]
     paths: [package.json]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Existing package version to retry on npm (without v)
+        required: true
+        type: string
 
 jobs:
   check-version:
@@ -33,7 +39,9 @@ jobs:
 
   publish-npm:
     needs: check-version
-    if: needs.check-version.outputs.changed == 'true'
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' || needs.check-version.outputs.changed == 'true')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -43,8 +51,19 @@ jobs:
 
       - uses: actions/setup-node@v6
         with:
-          node-version: 22
+          node-version: 24
           registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+
+      - name: Verify requested version
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
+        run: |
+          if [ "$REQUESTED_VERSION" != "$(node -p "require('./package.json').version")" ]; then
+            echo "::error::Requested version does not match package.json on main"
+            exit 1
+          fi
 
       - name: Install dependencies
         run: npm ci
@@ -54,12 +73,10 @@ jobs:
 
       - name: Publish to npm with provenance
         run: npm publish --provenance --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
   github-release:
     needs: check-version
-    if: needs.check-version.outputs.changed == 'true'
+    if: github.event_name == 'push' && needs.check-version.outputs.changed == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
